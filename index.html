@@ -146,6 +146,7 @@ button.danger{color:#b42318;border-color:#f1c4c0}button.pri.danger{background:#b
 #layprops .pr select,#layprops .pr input[type=text]{flex:1;min-width:0}#layprops .pr.sm>span{width:auto}#layprops .pr.sm .num{width:58px}
 #layprops textarea{width:100%;border:1px solid var(--bd);border-radius:6px;padding:6px;font:inherit}
 #layprops button{margin:2px 0}.csw{width:22px;height:18px;padding:0;border:none;background:none}
+.lrow{display:flex;align-items:center;gap:4px;margin:3px 0}.lrow .grow{flex:1;min-width:0}
 kbd{background:#eef0f3;border:1px solid #d6dae0;border-radius:3px;padding:0 4px;font-size:11px}
 </style>
 </head>
@@ -235,7 +236,7 @@ kbd{background:#eef0f3;border:1px solid #d6dae0;border-radius:3px;padding:0 4px;
       <div class="toolbar lay">
         <b>Layout</b>
         <button onclick="addLayoutItem({sample:(curSample()||{}).name,pop:S.selGate,x:defaultAxes().x,y:defaultAxes().y});renderLayout();autosave()">＋ Plot</button>
-        <button onclick="addLayoutItem({kind:'overlay',pop:S.selGate,x:(fluorChannels().find(n=>/-A$/.test(n))||S.channels[0].name),y:null,samples:S.samples.filter(s=>s.include).map(s=>s.name),w:300,h:250});renderLayout();autosave()">＋ Overlay</button>
+        <button onclick="addLayoutItem({kind:'overlay',pop:S.selGate,x:(fluorChannels().find(n=>/-A$/.test(n))||S.channels[0].name),y:null,series:S.samples.filter(s=>s.include).map(s=>({sample:s.name,pop:S.selGate,color:PALETTE[S.samples.indexOf(s)%PALETTE.length]})),w:300,h:250});renderLayout();autosave()">＋ Overlay</button>
         <button onclick="addLayoutItem({type:'text',text:'Title',size:16,bold:true,w:520,h:28});renderLayout();autosave()">＋ Text</button>
         <button onclick="arrangeGrid()" title="Line up all plots in a tidy grid (uses the first plot's size), adding pages as needed">Arrange in grid</button>
         <span class="sep"></span>
@@ -822,8 +823,9 @@ function render2D(ctx, W0, H0, X, Y, idx, kind, opts = {}) {
   const off = document.createElement('canvas'); off.width = W; off.height = H; const octx = off.getContext('2d'); const img = octx.createImageData(W, H); const d = img.data;
   const g = grid2d(X, Y, idx, W, H);
   if (kind === 'dot') {
-    const c = DOTCOLS[opts.dot] || opts.color || [20, 20, 20];
-    for (let p = 0; p < W * H; p++) if (g[p] > 0) { d[p * 4] = c[0]; d[p * 4 + 1] = c[1]; d[p * 4 + 2] = c[2]; d[p * 4 + 3] = 255; }
+    const c = DOTCOLS[opts.dot] || opts.color || [20, 20, 20]; const ds = Math.max(1, Math.round(opts.dotSize || 1));
+    if (ds === 1) { for (let p = 0; p < W * H; p++) if (g[p] > 0) { d[p * 4] = c[0]; d[p * 4 + 1] = c[1]; d[p * 4 + 2] = c[2]; d[p * 4 + 3] = 255; } }
+    else for (let p = 0; p < W * H; p++) if (g[p] > 0) { const x0 = p % W, y0 = (p - x0) / W; for (let yy = y0; yy < Math.min(H, y0 + ds); yy++) for (let xx = x0; xx < Math.min(W, x0 + ds); xx++) { const q = (yy * W + xx) * 4; d[q] = c[0]; d[q + 1] = c[1]; d[q + 2] = c[2]; d[q + 3] = 255; } }
   } else {
     const cm = (CMAPS[opts.cmap] || CMAPS.jet).f;
     const sm = blur(Float32Array.from(g), W, H, 2, Math.round((kind === 'density' ? 3 : 2) * res));
@@ -1696,9 +1698,30 @@ function withLayoutStyle(fn) {
   STYLE = Object.assign({}, STYLE_DEFAULT, L.style, { font: FONTS[L.style.fontName] || FONTS.Arial });
   try { return fn(); } finally { STYLE = saveStyle; Object.assign(M, saveM); V = saveV; }
 }
+const popName = id => (gateById(id) || { name: 'All events' }).name.trim();
+function seriesOf(it) {
+  if (!it.series) it.series = (it.samples || []).map((n, k) => ({ sample: n, pop: it.pop || null, color: (it.colors && it.colors[n]) || PALETTE[Math.max(0, S.samples.findIndex(s => s.name === n)) % PALETTE.length] }));
+  return it.series;
+}
+function seriesLabel(it, sr) { const ser = seriesOf(it); const samePop = ser.every(x => (x.pop || null) === (ser[0].pop || null)), sameSample = ser.every(x => x.sample === ser[0].sample);
+  return samePop ? sr.sample : sameSample ? popName(sr.pop) : `${sr.sample} · ${popName(sr.pop)}`; }
+function legendWidth(it) {
+  const c = document.createElement('canvas').getContext('2d'); c.font = `${STYLE.tick}px ${STYLE.font}`;
+  const labels = it.kind === 'overlay' ? seriesOf(it).map(sr => seriesLabel(it, sr)) : [popName(it.pop), ...(it.layers || []).map(L => popName(L.pop) + ' 00.0%')];
+  return Math.ceil(Math.max(20, ...labels.map(l => c.measureText(l).width)) + 24);
+}
+function drawLegend(ctx, entries, W, H, where) {
+  if (!entries.length) return; const st = STYLE; ctx.save(); ctx.font = `${st.tick}px ${st.font}`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  let wmax = 0; entries.forEach(e => wmax = Math.max(wmax, ctx.measureText(e.label).width)); const rowH = st.tick + 5;
+  const bw = wmax + 26, bh = entries.length * rowH + 4; where = where || 'tr';
+  let lx = where[1] === 'l' ? M.l + 8 : M.l + W - wmax - 22, ly = where[0] === 'b' ? M.t + H - bh + 2 : M.t + 6;
+  if (where === 'out') { lx = M.l + W + 12; ly = M.t + 6; }
+  ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fillRect(lx - 4, ly - 4, bw, bh);
+  entries.forEach((e, k) => { const y = ly + k * rowH + st.tick / 2; ctx.fillStyle = e.color; ctx.fillRect(lx, y - 4, 12, 8); ctx.fillStyle = '#111'; ctx.fillText(e.label, lx + 16, y); }); ctx.restore();
+}
 function itemTitle(it) {
   if (it.title !== undefined && it.title !== null && it.title !== '') return it.title;
-  if (it.kind === 'overlay') return (gateById(it.pop) || { name: 'All events' }).name;
+  if (it.kind === 'overlay') { const ser = seriesOf(it); if (!ser.length) return popName(it.pop); const samePop = ser.every(x => (x.pop || null) === (ser[0].pop || null)), sameSample = ser.every(x => x.sample === ser[0].sample); return samePop ? popName(ser[0].pop) : sameSample ? ser[0].sample : 'Overlay'; }
   return `${it.sample || ''} · ${(gateById(it.pop) || { name: 'All events' }).name}`;
 }
 function drawLayoutItem(ctx, it, res) {
@@ -1711,7 +1734,7 @@ function drawLayoutItem(ctx, it, res) {
   }
   withLayoutStyle(() => {
     const st = STYLE; const showTitle = it.showTitle !== false;
-    M.t = showTitle ? st.title + 10 : 8; M.r = 10; M.b = st.tick + st.label + 18; M.l = Math.round(st.tick * 3.6 + st.label + 16);
+    M.t = showTitle ? st.title + 10 : 8; M.r = it.legendPos === 'out' && ((it.layers || []).length || it.kind === 'overlay') && it.legend !== false ? legendWidth(it) + 18 : 10; M.b = st.tick + st.label + 18; M.l = Math.round(st.tick * 3.6 + st.label + 16);
     const W = Math.max(30, it.w - M.l - M.r), H = Math.max(30, it.h - M.t - M.b);
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, it.w, it.h);
     if (showTitle) { ctx.fillStyle = '#111'; ctx.font = `bold ${st.title}px ${st.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillText(itemTitle(it), M.l + W / 2, 3, it.w - 6); }
@@ -1722,26 +1745,34 @@ function drawLayoutItem(ctx, it, res) {
     V = fixView(it, it.view) || FULLV; const idx = indices(s, it.pop);
     const hist = it.kind === 'hist' || !it.y;
     ctx.save(); ctx.beginPath(); ctx.rect(M.l, M.t, W, H); ctx.clip();
-    if (hist) { const hh = hist1d(X, idx, 256, true); let mx = 0; for (const v of hh) mx = Math.max(mx, v); const hc = it.hcol || '#888888'; drawHist(ctx, W, H, hh, mx * 1.05, '#222', hc + '99'); }
-    else { const Y = tdata(s, it.y); if (Y) render2D(ctx, W, H, X, Y, idx, it.kind, { cmap: it.cmap, dot: it.dot, res: res || 1 }); }
+    const layers = (it.layers || []).filter(L => L.pop !== undefined);
+    if (hist) {
+      const hh = hist1d(X, idx, 256, true); let mx = 0; for (const v of hh) mx = Math.max(mx, v); const hc = layers.length ? (it.hcol || '#bbbbbb') : (it.hcol || '#888888'); drawHist(ctx, W, H, hh, mx * 1.05, layers.length ? '#777' : '#222', hc + '99');
+      for (const L of layers) { const h2 = hist1d(X, indices(s, L.pop), 256, true); drawHist(ctx, W, H, h2, mx * 1.05, L.color, L.color + '66'); }
+    } else {
+      const Y = tdata(s, it.y);
+      if (Y) {
+        if (layers.length && it.baseGray !== false) render2D(ctx, W, H, X, Y, idx, 'dot', { color: [200, 200, 200], res: res || 1, dotSize: Math.max(1, (res || 1) * 0.8) });
+        else render2D(ctx, W, H, X, Y, idx, it.kind, { cmap: it.cmap, dot: it.dot, res: res || 1 });
+        for (const L of layers) render2D(ctx, W, H, X, Y, indices(s, L.pop), 'dot', { color: hex2rgb(L.color), res: res || 1, dotSize: Math.max(1, (res || 1) * (it.layerDot || 1.4)) });
+      }
+    }
     ctx.restore();
     drawAxes(ctx, W, H, it.x, hist ? null : it.y, hist ? 'Count' : undefined);
     if (it.showGates !== false) drawGates(ctx, it, s, W, H, idx.length, false);
+    if (layers.length && it.legend !== false) drawLegend(ctx, [{ label: popName(it.pop), color: hist ? (it.hcol || '#bbbbbb') : (it.baseGray !== false ? '#c8c8c8' : '#2a7de1') }, ...layers.map(L => ({ label: popName(L.pop) + (it.layerPct !== false && idx.length ? ` ${(100 * popCount(s, L.pop) / idx.length).toFixed(1)}%` : ''), color: L.color }))], W, H, it.legendPos);
     if (it.showCount) { ctx.fillStyle = '#444'; ctx.font = `${st.tick}px ${st.font}`; ctx.textAlign = 'right'; ctx.textBaseline = 'bottom'; ctx.fillText(`n = ${idx.length.toLocaleString()}`, M.l + W - 3, M.t + H - 2); }
   });
   ctx.restore();
 }
 function drawOverlayItem(ctx, it, W, H) {
   const st = STYLE; V = fixView(it, it.view) || FULLV;
-  const list = (it.samples || []).map(n => ({ s: sampleByName(n), n })).filter(o => o.s);
-  const curves = list.map((o, k) => { const X = tdata(o.s, it.x); if (!X) return null; const hh = hist1d(X, indices(o.s, it.pop), 200, true); let m = 0; for (const v of hh) m = Math.max(m, v); return { o, hh, m, col: (it.colors && it.colors[o.n]) || PALETTE[S.samples.indexOf(o.s) % PALETTE.length] }; }).filter(Boolean);
+  const curves = seriesOf(it).map(sr => { const s = sampleByName(sr.sample); if (!s) return null; const X = tdata(s, it.x); if (!X) return null; const hh = hist1d(X, indices(s, sr.pop), 200, true); let m = 0; for (const v of hh) m = Math.max(m, v); return { o: { n: seriesLabel(it, sr) }, hh, m, col: sr.color }; }).filter(Boolean);
   const gmax = Math.max(1, ...curves.map(c => c.m)); const n = curves.length; const step = n > 1 ? ((it.offset || 0) / 100) * H / (n - 1) : 0; const scale = 1 - step * (n - 1) / H;
   ctx.save(); ctx.beginPath(); ctx.rect(M.l, M.t, W, H); ctx.clip();
   for (let k = n - 1; k >= 0; k--) { const c = curves[k]; drawHist(ctx, W, H, c.hh, (it.norm !== false ? c.m : gmax) * 1.05, c.col, it.fill !== false ? c.col + '55' : null, k * step, scale); }
   ctx.restore(); drawAxes(ctx, W, H, it.x, null, it.norm !== false ? '% of Max' : 'Count');
-  if (it.legend !== false && n) { ctx.font = `${st.tick}px ${st.font}`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; let wmax = 0; curves.forEach(c => wmax = Math.max(wmax, ctx.measureText(c.o.n).width));
-    const lx = M.l + W - wmax - 22, ly = M.t + 6; ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fillRect(lx - 4, ly - 4, wmax + 26, n * (st.tick + 5) + 4);
-    curves.forEach((c, k) => { const y = ly + k * (st.tick + 5) + st.tick / 2; ctx.fillStyle = c.col; ctx.fillRect(lx, y - 4, 12, 8); ctx.fillStyle = '#111'; ctx.fillText(c.o.n, lx + 16, y); }); }
+  if (it.legend !== false && n) drawLegend(ctx, curves.map(c => ({ label: c.o.n, color: c.col })), W, H, it.legendPos);
 }
 
 // ---------- adding items ----------
@@ -1844,7 +1875,7 @@ function renderLayoutProps() {
     const chans = S.channels.map(c => [c.name, chanLabel(c.name)]);
     const pops = [['', 'All events'], ...popList().map(({ g, d }) => [g.id, ' '.repeat(d * 2) + g.name])];
     if (it.kind !== 'overlay') host.append(row('Sample', sel('sample', S.samples.map(s => [s.name, s.name]))));
-    host.append(row('Population', sel('pop', pops)), row('Type', h('select', { onchange: e => { const v = e.target.value; it.kind = v; if (v === 'hist' || v === 'overlay') it.y = null; else if (!it.y) it.y = defaultAxes().y; if (v === 'overlay' && !it.samples) it.samples = S.samples.filter(s => s.include).map(s => s.name); renderLayout(); autosave(); } },
+    host.append(row(it.kind === 'overlay' ? 'Default pop.' : 'Population', sel('pop', pops)), row('Type', h('select', { onchange: e => { const v = e.target.value; it.kind = v; if (v === 'hist' || v === 'overlay') it.y = null; else if (!it.y) it.y = defaultAxes().y; if (v === 'overlay' && !it.series && !it.samples) it.series = S.samples.filter(s => s.include).map(s => ({ sample: s.name, pop: it.pop || null, color: PALETTE[S.samples.indexOf(s) % PALETTE.length] })); renderLayout(); autosave(); } },
       [['pseudo', 'Pseudocolor'], ['dot', 'Dot plot'], ['density', 'Density'], ['contour', 'Contour'], ['hist', 'Histogram'], ['overlay', 'Histogram overlay']].map(([v, l]) => h('option', { value: v, selected: it.kind === v }, l)))),
       row('X axis', sel('x', chans)));
     if (!['hist', 'overlay'].includes(it.kind)) host.append(row('Y axis', sel('y', chans)));
@@ -1852,11 +1883,33 @@ function renderLayoutProps() {
     if (it.kind === 'dot') host.append(row('Dot colour', sel('dot', Object.keys(DOTCOLS).map(k => [k, k]))));
     if (it.kind === 'hist') host.append(row('Fill', h('input', { type: 'color', value: it.hcol || '#888888', oninput: e => set('hcol', e.target.value) })));
     host.append(row('Title', h('input', { type: 'text', value: it.title || '', placeholder: itemTitle(Object.assign({}, it, { title: '' })), oninput: e => set('title', e.target.value) })), chk('showTitle', 'Show title'));
+    const legendPosRow = () => row('Legend at', h('select', { onchange: e => set('legendPos', e.target.value) }, [['tr', 'Top right'], ['tl', 'Top left'], ['br', 'Bottom right'], ['bl', 'Bottom left'], ['out', 'Outside, right']].map(([v, l]) => h('option', { value: v, selected: (it.legendPos || 'tr') === v }, l))));
+    const popSel = (val, on) => h('select', { class: 'grow', onchange: e => on(e.target.value || null) }, pops.map(([v, l]) => h('option', { value: v, selected: (val || '') === v }, l)));
+    const colorIn = (val, on) => h('input', { type: 'color', class: 'csw', value: val, oninput: e => on(e.target.value) });
+    const unusedColor = used => PALETTE.find(c => !used.includes(c)) || PALETTE[used.length % PALETTE.length];
     if (it.kind === 'overlay') {
-      host.append(h('div', { class: 'ct', style: 'margin-top:8px' }, 'Samples'), ...S.samples.map((s, i) => h('label', { class: 'ck' }, h('input', { type: 'checkbox', checked: (it.samples || []).includes(s.name), onchange: e => { it.samples = e.target.checked ? [...(it.samples || []), s.name] : it.samples.filter(n => n !== s.name); redrawItem(it); } }),
-        h('input', { type: 'color', class: 'csw', value: (it.colors && it.colors[s.name]) || PALETTE[i % PALETTE.length], oninput: e => { it.colors = Object.assign({}, it.colors, { [s.name]: e.target.value }); redrawItem(it); } }), s.name)),
-        chk('norm', 'Normalize to mode'), chk('fill', 'Fill'), chk('legend', 'Legend'), row('Offset %', h('input', { type: 'range', min: 0, max: 80, value: it.offset || 0, oninput: e => set('offset', +e.target.value) })));
-    } else host.append(chk('showGates', 'Show gates'), chk('showPct', 'Show gate %'), chk('showCount', 'Show event count', false));
+      const ser = seriesOf(it);
+      host.append(h('div', { class: 'ct', style: 'margin-top:8px' }, 'Lines (any sample, any population)'),
+        ...ser.map((sr, k) => h('div', { class: 'lrow' }, colorIn(sr.color, v => { sr.color = v; redrawItem(it); }),
+          h('select', { class: 'grow', onchange: e => { sr.sample = e.target.value; redrawItem(it); } }, S.samples.map(s => h('option', { value: s.name, selected: sr.sample === s.name }, s.name))),
+          popSel(sr.pop, v => { sr.pop = v; redrawItem(it); }),
+          h('button', { class: 'mini', title: 'Remove line', onclick: () => { ser.splice(k, 1); renderLayoutProps(); redrawItem(it); } }, '×'))),
+        h('div', { class: 'row', style: 'flex-wrap:wrap;gap:4px;margin:4px 0' },
+          h('button', { onclick: () => { const last = ser[ser.length - 1]; ser.push({ sample: last ? last.sample : (curSample() || S.samples[0]).name, pop: last ? last.pop : it.pop, color: unusedColor(ser.map(x => x.color)) }); renderLayoutProps(); redrawItem(it); } }, '＋ Line'),
+          h('button', { title: 'One line per included sample, all for the population above', onclick: () => { it.series = S.samples.filter(s => s.include).map((s, i) => ({ sample: s.name, pop: it.pop || null, color: PALETTE[S.samples.indexOf(s) % PALETTE.length] })); renderLayoutProps(); redrawItem(it); } }, 'All samples'),
+          h('button', { title: 'One line per sub-population of the population above, for one sample', onclick: () => { const smp = (ser[0] && ser[0].sample) || (curSample() || S.samples[0]).name; const kids = childrenOf(it.pop || null); it.series = [{ sample: smp, pop: it.pop || null, color: '#888888' }, ...kids.map((g, i) => ({ sample: smp, pop: g.id, color: PALETTE[i % PALETTE.length] }))]; renderLayoutProps(); redrawItem(it); } }, 'Sub-gates')),
+        chk('norm', 'Normalize to mode'), chk('fill', 'Fill'), chk('legend', 'Legend'), legendPosRow(), row('Offset %', h('input', { type: 'range', min: 0, max: 80, value: it.offset || 0, oninput: e => set('offset', +e.target.value) })));
+    } else {
+      const lay = it.layers || (it.layers = []);
+      host.append(h('div', { class: 'ct', style: 'margin-top:8px' }, 'Colored populations on top'),
+        ...lay.map((L, k) => h('div', { class: 'lrow' }, colorIn(L.color, v => { L.color = v; redrawItem(it); }), popSel(L.pop, v => { L.pop = v; redrawItem(it); }),
+          h('button', { class: 'mini', title: 'Remove', onclick: () => { lay.splice(k, 1); renderLayoutProps(); redrawItem(it); } }, '×'))),
+        h('div', { class: 'row', style: 'flex-wrap:wrap;gap:4px;margin:4px 0' },
+          h('button', { title: 'Show another gate in color on top of this plot (backgating)', onclick: () => { const used = lay.map(L => L.pop); const kids = descendants(it.pop || null).length ? [...childrenOf(it.pop || null), ...S.gates] : S.gates; const g = kids.find(g => !used.includes(g.id) && g.id !== it.pop) || S.gates[0]; if (!g) { toast('Draw some gates first'); return; } lay.push({ pop: g.id, color: unusedColor(lay.map(L => L.color)) }); renderLayoutProps(); redrawItem(it); } }, '＋ Population'),
+          h('button', { title: 'Color every sub-gate of the population above', onclick: () => { it.layers = childrenOf(it.pop || null).map((g, i) => ({ pop: g.id, color: PALETTE[i % PALETTE.length] })); if (!it.layers.length) toast('This population has no sub-gates'); renderLayoutProps(); redrawItem(it); } }, 'All sub-gates')));
+      if (lay.length) { if (it.kind !== 'hist') host.append(chk('baseGray', 'Base population in grey')); host.append(chk('legend', 'Legend'), legendPosRow(), chk('layerPct', 'Show % in legend')); }
+      host.append(chk('showGates', 'Show gates'), chk('showPct', 'Show gate %'), chk('showCount', 'Show event count', false));
+    }
     if (it.view) host.append(h('button', { onclick: () => set('view', null) }, 'Reset zoom'));
     if (it.kind !== 'overlay') host.append(h('button', { class: 'pri', style: 'margin-top:8px', title: 'Copy this plot for every included sample', onclick: () => batchFromItem(it) }, 'Batch: one per sample'));
   }
@@ -2175,6 +2228,7 @@ $('#labq').addEventListener('input', e => { LAB.q = e.target.value; drawLab(); }
 { const hl = document.querySelector('img.labLogo'); const gl = document.querySelector('img.glogo'); if (hl && gl) gl.src = hl.src; }
 if (window.FLOW_CLOUD) { $('#gate').hidden = false; }
 cloudInit().catch(e => { console.error(e); gateMsg('Could not start the login: ' + e.message, true); });
+
 
 </script>
 </body>

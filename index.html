@@ -84,6 +84,9 @@ canvas#ovcanvas,canvas#drcanvas{background:#fff;border:1px solid var(--bd);borde
 .grad{display:inline-block;width:90px;height:10px;background:linear-gradient(90deg,#440154,#3b528b,#21918c,#5ec962,#fde725);border-radius:2px}
 #welcome{max-width:760px;margin:40px auto;background:#fff;border:1px solid var(--bd);border-radius:12px;padding:28px 32px}
 #welcome h1{margin:0 0 6px;font-size:22px}
+.savebox{background:#f3f7ff;border:1px solid #c9d7f0;border-radius:8px;padding:10px 14px;margin:0 0 14px;font-size:12.5px;color:#374151}
+.savebox ul{margin:6px 0 0;padding-left:18px}.savebox li{margin:3px 0}
+.savehint{font-size:12px;color:#4b5563;background:#f3f7ff;border-radius:6px;padding:6px 8px;margin:4px 0 8px}.savehint.warn{background:#fff4e5;color:#8a4b00}
 #drop{margin:18px 0;border:2px dashed #b9c3d1;border-radius:10px;padding:34px;text-align:center;color:var(--mut)}
 #drop.hover,body.dragging #drop{border-color:var(--ac);color:var(--ac);background:#f3f7ff}
 .feat{columns:2;font-size:12.5px;color:#374151;padding-left:18px}
@@ -136,6 +139,8 @@ button.danger{color:#b42318;border-color:#f1c4c0}button.pri.danger{background:#b
 .lpage{position:relative;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.12);flex:none}
 .lpnum{position:absolute;top:-18px;left:0;font-size:11px;color:var(--mut);display:flex;gap:6px;align-items:center}
 .litem{position:absolute;outline:1px dashed transparent;cursor:move;touch-action:none}
+.litem.dragging{z-index:50;opacity:.9;box-shadow:0 6px 20px rgba(0,0,0,.25)}
+.lpage.droptarget{outline:3px solid var(--ac);outline-offset:2px}
 .litem:hover{outline-color:#b9c7dd}.litem.sel{outline:2px solid var(--ac)}
 .litem canvas{display:block;pointer-events:none}
 .lhandle{position:absolute;right:-5px;bottom:-5px;width:11px;height:11px;background:var(--ac);border:2px solid #fff;border-radius:2px;cursor:nwse-resize;display:none}
@@ -180,6 +185,12 @@ kbd{background:#eef0f3;border:1px solid #d6dae0;border-radius:3px;padding:0 4px;
   <div class="muted">FCS files are read on this computer. Nothing is uploaded.</div>
   <div id="drop">Drop FCS files or a whole experiment folder here<br><small>(a FlowJo .wsp can be dropped too, to bring its gates and scales)</small><br><br>
     <button class="pri big" onclick="$('#din').click()">Choose a folder…</button> <button class="big" onclick="$('#fin').click()">Choose files…</button></div>
+  <div class="savebox cloud" hidden><b>Saving your work</b>
+    <ul>
+      <li><b>☁ Save to lab</b> shares the analysis (gates, markers, layout) with all lab members.</li>
+      <li>To save lab space, keep the FCS files on pCloud and save the <b>analysis only</b> (untick “Upload FCS files”). Lab mates open the experiment, then the FCS folder, and the gates are applied automatically.</li>
+      <li>Keep a copy next to your data too: <b>File ▾ → Save workspace file</b> into the experiment's pCloud folder.</li>
+    </ul></div>
   <ul class="feat">
     <li>FCS 2.0 / 3.0 / 3.1 (CytoFLEX, BD, Cytek…)</li>
     <li>Pseudocolor, dot, density, contour, histogram</li>
@@ -1874,20 +1885,42 @@ function layoutItemEl(it) {
   let drag = null;
   el.addEventListener('pointerdown', e => {
     e.stopPropagation(); el.setPointerCapture(e.pointerId); laySel = it.id; $$('.litem').forEach(x => x.classList.toggle('sel', x === el)); renderLayoutProps();
-    drag = { mode: e.target.classList.contains('lhandle') ? 'size' : 'move', x: e.clientX, y: e.clientY, o: { left: it.left, top: it.top, w: it.w, h: it.h } };
+    const er = el.getBoundingClientRect(); drag = { mode: e.target.classList.contains('lhandle') ? 'size' : 'move', x: e.clientX, y: e.clientY, gx: e.clientX - er.left, gy: e.clientY - er.top, o: { left: it.left, top: it.top, w: it.w, h: it.h } };
   });
+  const scroller = () => $('main');
+  const pageUnder = (x, y) => { for (const pgEl of $$('.lpage')) { const r = pgEl.getBoundingClientRect(); if (y >= r.top && y <= r.bottom && x >= r.left - 40 && x <= r.right + 40) return pgEl; } return null; };
+  const moveTo = (cx, cy) => { // follow the pointer freely (also across pages); pointer keeps its grab offset
+    const pr = el.parentElement.getBoundingClientRect();
+    it.left = (cx - drag.gx - pr.left) / z; it.top = (cy - drag.gy - pr.top) / z;
+    el.style.left = it.left * z + 'px'; el.style.top = it.top * z + 'px';
+    const tgt = pageUnder(cx, cy); $$('.lpage').forEach(p => p.classList.toggle('droptarget', p === tgt && +p.dataset.page !== it.page));
+  };
+  const autoScroll = () => { // scroll the layout while dragging near the top/bottom edge
+    if (!drag || drag.mode !== 'move') return; const sc = scroller(); const r = sc.getBoundingClientRect(); const m = 60;
+    let v = 0; if (drag.cy < r.top + m) v = -Math.ceil((r.top + m - drag.cy) / 3); else if (drag.cy > r.bottom - m) v = Math.ceil((drag.cy - (r.bottom - m)) / 3);
+    if (v) { sc.scrollTop += v; moveTo(drag.cx, drag.cy); }
+    drag.scrollRaf = requestAnimationFrame(autoScroll);
+  };
   el.addEventListener('pointermove', e => {
     if (!drag) return; const dx = (e.clientX - drag.x) / z, dy = (e.clientY - drag.y) / z; const [pw, ph] = pageSize();
-    if (drag.mode === 'move') { it.left = Math.max(0, Math.min(pw - it.w, snap(drag.o.left + dx))); it.top = Math.max(0, Math.min(ph - it.h, snap(drag.o.top + dy))); el.style.left = it.left * z + 'px'; el.style.top = it.top * z + 'px'; }
+    if (drag.mode === 'move') { drag.cx = e.clientX; drag.cy = e.clientY; if (!drag.started) { if (Math.abs(dx) + Math.abs(dy) < 2) return; drag.started = true; el.classList.add('dragging'); drag.scrollRaf = requestAnimationFrame(autoScroll); } moveTo(e.clientX, e.clientY); }
     else { it.w = Math.max(it.type === 'text' ? 40 : 120, Math.min(pw - it.left, snap(drag.o.w + dx))); it.h = Math.max(it.type === 'text' ? 20 : 100, Math.min(ph - it.top, snap(drag.o.h + dy))); el.style.width = it.w * z + 'px'; el.style.height = it.h * z + 'px'; if (!drag.raf) drag.raf = requestAnimationFrame(() => { drag && (drag.raf = 0); drawItemCanvas(it, cv); }); }
   });
-  el.addEventListener('pointerup', e => {
-    if (!drag) return; const moved = drag.mode; drag = null;
-    if (moved === 'move') { // drop onto another page if dragged there
-      const pages = $$('.lpage'); for (const pgEl of pages) { const r = pgEl.getBoundingClientRect(); if (e.clientY >= r.top && e.clientY <= r.bottom && e.clientX >= r.left && e.clientX <= r.right) { const np = +pgEl.dataset.page; if (np !== it.page) { it.page = np; it.left = snap(Math.max(0, (e.clientX - r.left) / z - it.w / 2)); it.top = snap(Math.max(0, (e.clientY - r.top) / z - 20)); renderLayout(); } break; } } }
-    else drawItemCanvas(it, cv);
+  const endDrag = e => {
+    if (!drag) return; const d = drag; drag = null; cancelAnimationFrame(d.scrollRaf); el.classList.remove('dragging'); $$('.lpage').forEach(p => p.classList.remove('droptarget'));
+    if (d.mode === 'move') {
+      if (!d.started) return;
+      const er = el.getBoundingClientRect(); const tgt = pageUnder(e.clientX, e.clientY) || pageUnder(er.left + er.width / 2, er.top + er.height / 2);
+      const [pw, ph] = pageSize();
+      if (tgt) { const r = tgt.getBoundingClientRect(); it.page = +tgt.dataset.page; it.left = (er.left - r.left) / z; it.top = (er.top - r.top) / z; }
+      else { it.left = d.o.left; it.top = d.o.top; } // dropped outside every page: put it back
+      it.left = Math.max(0, Math.min(pw - it.w, snap(it.left))); it.top = Math.max(0, Math.min(ph - it.h, snap(it.top)));
+      renderLayout();
+    } else drawItemCanvas(it, cv);
     autosave();
-  });
+  };
+  el.addEventListener('pointerup', endDrag);
+  el.addEventListener('pointercancel', endDrag);
   el.addEventListener('dblclick', () => { if (it.type === 'text') { const ta = $('#lp-text'); ta && ta.focus(); } });
   return el;
 }
@@ -1959,6 +1992,14 @@ function renderLayoutProps() {
     if (it.view) host.append(h('button', { onclick: () => set('view', null) }, 'Reset zoom'));
     if (it.kind !== 'overlay') host.append(h('button', { class: 'pri', style: 'margin-top:8px', title: 'Copy this plot for every included sample', onclick: () => batchFromItem(it) }, 'Batch: one per sample'));
   }
+  const nPages = Math.max(L.pages, ...L.items.map(i => i.page + 1), 1);
+  const moveToPage = pg => { const [pw, ph] = pageSize(); if (pg >= L.pages) L.pages = pg + 1; it.page = pg; it.left = Math.max(0, Math.min(pw - it.w, it.left)); it.top = Math.max(0, Math.min(ph - it.h, it.top)); renderLayout(); autosave(); setTimeout(() => { const el = $('#li-' + it.id); el && el.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 30); };
+  host.append(h('div', { class: 'ct', style: 'margin-top:10px' }, 'Page'),
+    h('div', { class: 'row', style: 'gap:4px;align-items:center' },
+      h('button', { class: 'mini', disabled: it.page === 0, title: 'Move to the previous page', onclick: () => moveToPage(it.page - 1) }, '◀'),
+      h('select', { onchange: e => moveToPage(+e.target.value) }, [...Array(nPages + 1).keys()].map(k => h('option', { value: k, selected: k === it.page }, k < nPages ? `Page ${k + 1}` : '＋ New page'))),
+      h('button', { class: 'mini', title: 'Move to the next page (adds one if needed)', onclick: () => moveToPage(it.page + 1) }, '▶')),
+    h('div', { class: 'muted small2' }, 'Or drag it onto another page (the view scrolls when you reach the edge).'));
   host.append(h('div', { class: 'ct', style: 'margin-top:10px' }, 'Size & position'),
     h('div', { class: 'row', style: 'flex-wrap:wrap;gap:4px' }, ...['w', 'h', 'left', 'top'].map(k => h('label', { class: 'pr sm' }, h('span', {}, { w: 'W', h: 'H', left: 'X', top: 'Y' }[k]), num(k, 0, 2000)))),
     h('div', { class: 'row', style: 'margin-top:6px;gap:4px' },
@@ -2205,8 +2246,11 @@ async function saveToLab() {
       h('div', { class: 'muted small2' }, 'Saves the gates, marker names, scales, plots and statistics settings. Every lab member can open it; only you (and admins) can change or delete it.'),
       modeRow, h('label', { class: 'fl' }, 'Experiment name', nameI), h('label', { class: 'fl' }, 'Notes', notesI),
       h('label', { class: 'ck' }, upI, toUpload.length ? ` Upload ${toUpload.length} FCS file(s) (${fmtBytes(upBytes)} before compression)` : ' FCS files already stored'),
+      h('div', { class: 'savehint', id: 'savehint' }, 'To save lab space, untick this and keep the FCS files on pCloud. Lab mates open the experiment, then the FCS folder, and the gates are applied automatically.'),
       h('div', { class: 'row end' }, h('button', { onclick: () => done(false) }, 'Cancel'), h('button', { class: 'pri', onclick: () => { if (!nameI.value.trim()) { nameI.focus(); return; } done(true); } }, 'Save'))));
-    document.body.append(ov); nameI.focus(); });
+    document.body.append(ov); nameI.focus();
+    sb.from('flow_experiments').select('total_bytes').then(({ data }) => { const el = $('#savehint'); if (!el || !data) return; const used = data.reduce((a, r) => a + (+r.total_bytes || 0), 0); const est = Math.round(upBytes * 0.7);
+      el.prepend(h('b', {}, `Lab cloud: ${fmtBytes(used)} of ~1 GB used${toUpload.length ? `; these files add about ${fmtBytes(est)}` : ''}. `)); if (used + est > 0.85e9) el.classList.add('warn'); }); });
   if (!ok) return;
   const name = nameI.value.trim(), notes = notesI.value.trim(), upload = upI.checked;
   try {
